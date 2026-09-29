@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+import math
 import random
 from typing import Iterable, Mapping
 
@@ -23,7 +24,9 @@ SEGMENT_COUNTS = {
     "GOLDEN_TORNADO": 1,
 }
 
-TORNADO_VALUES = tuple(range(25, 101, 5))
+TORNADO_VALUES = tuple(range(1, 51))
+TORNADO_ICONS = ("LIGHTNING", "WIND", "CLOUDS", "RAIN", "TORNADO")
+TORNADO_GRID_SIZE = 100
 GOLDEN_TORNADO_VALUES = tuple(range(50, 501, 50))
 
 
@@ -32,7 +35,7 @@ class Settlement:
     total_stake: float
     total_return: float
     net: float
-    winning_multiplier: int
+    winning_multiplier: float
     returns: dict[str, float]
 
     def as_dict(self) -> dict:
@@ -130,6 +133,12 @@ def choose_storm_clouds(rng: random.Random = random) -> tuple[int, int, int]:
     return first, second - first, 15 - second
 
 
+def choose_tornado_tiles(rng: random.Random = random) -> list[dict]:
+    icons = list(TORNADO_ICONS) * (TORNADO_GRID_SIZE // len(TORNADO_ICONS))
+    rng.shuffle(icons)
+    return [{"icon": icon, "multiplier": rng.choice(TORNADO_VALUES)} for icon in icons]
+
+
 def _money(value: float) -> float:
     return round(value + 1e-9, 2)
 
@@ -139,8 +148,9 @@ def settle_bets(
     *,
     base_result: str,
     final_result: str | None = None,
-    tower_multiplier: int | None = None,
+    tower_multiplier: float | None = None,
     storm_multiplier: int | None = None,
+    tornado_variant: str = "GRID",
 ) -> Settlement:
     """Settle one trial round using gross-return multipliers.
 
@@ -153,8 +163,19 @@ def settle_bets(
     final_result = normalize_segment(final_result, allow_none=True)
     returns = {name: 0.0 for name in BET_OPTIONS}
     winning_multiplier = 0
+    tornado_result = base_result == "TORNADO" or (base_result == "WIND" and final_result == "TORNADO")
+    crash_result = tornado_result and tornado_variant == "CRASH"
+    if tornado_result and not crash_result:
+        tower_multiplier = validate_tower_multiplier("TORNADO", tower_multiplier)
 
-    if base_result in STANDARD_MULTIPLIERS:
+    if crash_result:
+        if tower_multiplier is None or not math.isfinite(tower_multiplier) or not (tower_multiplier == 0 or 1 <= tower_multiplier <= 50):
+            raise ValueError("crash settlement requires a cashout from 1X to 50X, or 0 for a loss")
+        winning_multiplier = tower_multiplier
+        returns["TORNADO"] = _money(bets["TORNADO"] * winning_multiplier)
+        if base_result == "WIND":
+            returns["WIND"] = _money(bets["WIND"] * winning_multiplier)
+    elif base_result in STANDARD_MULTIPLIERS:
         winning_multiplier = STANDARD_MULTIPLIERS[base_result]
         returns[base_result] = _money(bets[base_result] * winning_multiplier)
     elif base_result == "WIND":

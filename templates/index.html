@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#080a0c">
   <title>Golden Tornado — Live Game Simulator</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/crash.css') }}">
 </head>
 <body{% if embed %} class="embed"{% endif %} data-phase="betting-open">
   <div class="world" aria-hidden="true">
@@ -68,6 +69,13 @@
           <div class="phase-chip"><span>State</span><b id="phaseCode">02</b></div>
         </div>
 
+        <div class="tornado-selector">
+          <div><small>Tornado bonus · <span id="tornadoVariantCount">01 / 02</span></small><strong id="tornadoVariantName">Tile Hunt</strong></div>
+          <button class="secondary-button" id="cycleTornado" type="button" aria-describedby="tornadoVariantHelp">Switch to Crash <span aria-hidden="true">&#8644;</span></button>
+          <p id="tornadoVariantHelp">Switch the Tornado bonus game before starting a round.</p>
+          <p id="tornadoVariantError" class="form-error" role="alert"></p>
+        </div>
+
         <div class="wheel-stage" id="wheelStage">
           <div class="wheel-aura" aria-hidden="true"></div>
           <div class="wheel-orbit wheel-orbit--one" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
@@ -88,6 +96,49 @@
             <strong id="stormPrompt">Remember the multipliers</strong>
             <small>Three clouds. One choice. 15X in play.</small>
           </div>
+
+          <section class="tornado-game" id="tornadoGame" hidden aria-label="Tornado multiplier grid">
+            <svg class="weather-symbols" width="0" height="0" aria-hidden="true">
+              <defs>
+                <symbol id="weather-LIGHTNING" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-13h-7z"/></symbol>
+                <symbol id="weather-WIND" viewBox="0 0 24 24"><path d="M3 8h12c5 0 5-6 1-6-2 0-3 1-3 2M2 12h17c4 0 4 6 0 6M4 16h7c4 0 4 6 0 6"/></symbol>
+                <symbol id="weather-CLOUDS" viewBox="0 0 24 24"><path d="M6 18h12a4 4 0 0 0 0-8 6 6 0 0 0-11-2 5 5 0 0 0-1 10Z"/></symbol>
+                <symbol id="weather-RAIN" viewBox="0 0 24 24"><path d="M5 13h13a4 4 0 0 0-1-8 5 5 0 0 0-9-1 5 5 0 0 0-3 9ZM7 17l-2 4m8-4-2 4m8-4-2 4"/></symbol>
+                <symbol id="weather-TORNADO" viewBox="0 0 24 24"><path d="M2 3h20M4 7h15M6 11h14M8 15h9M9 19h5l-3 3"/></symbol>
+              </defs>
+            </svg>
+            <header class="tornado-heading"><div><small>Special round</small><strong>TORNADO</strong></div><b>MAX 50X</b></header>
+            <div class="tornado-grid" id="tornadoGrid" role="group" aria-label="100 weather tiles, choose one after the scramble" aria-describedby="tornadoPrompt">
+              {% for index in range(100) %}
+              <button class="tornado-tile" data-tile="{{ index }}" type="button" disabled aria-label="Hidden weather tile {{ index + 1 }}">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#weather-LIGHTNING"/></svg><span></span>
+              </button>
+              {% endfor %}
+            </div>
+            <strong id="tornadoPrompt" role="status" aria-live="polite">The weather grid is forming</strong>
+            <small id="tornadoHelp">100 tiles. One choice. Up to 50X.</small>
+            <p class="tornado-error" id="tornadoError" role="alert"></p>
+          </section>
+
+          <section class="crash-game" id="crashGame" hidden aria-label="Tornado crash game">
+            <header class="crash-heading"><div><small>Ride the storm</small><strong>TORNADO <em>CRASH</em></strong></div><b>MAX 50X</b></header>
+            <div class="crash-scene" id="crashScene" aria-hidden="true">
+              <div class="crash-cloudbank"></div>
+              <div class="crash-horizon"></div>
+              <canvas class="crash-canvas" id="crashCanvas"></canvas>
+              <div class="crash-vignette"></div>
+              <div class="crash-readout"><small id="crashStatus">Storm forming</small><strong id="crashMultiplier">1.00<span>×</span></strong><span id="crashCaption">Get ready to cash out</span></div>
+              <div class="crash-boom" id="crashBoom">STORM BREAK</div>
+            </div>
+            <div class="crash-meter" aria-hidden="true"><div><i id="crashProgress"></i></div><span>1×</span><span>5×</span><span>10×</span><span>25×</span><span>50×</span></div>
+            <div class="crash-action">
+              <p id="crashPrompt" role="status" aria-live="polite">The tornado is forming...</p>
+              <button id="crashCashout" class="crash-cashout" type="button" disabled><span id="crashCashoutLabel">Get ready</span><strong id="crashCashoutValue">1.00×</strong></button>
+              <div class="crash-receipt" id="crashReceipt" hidden></div>
+              <p class="crash-rules">Cash out before the storm breaks. A crash pays 0×.<br>Still riding at 50×? Your payout locks automatically.</p>
+              <p class="form-error" id="crashError" role="alert"></p>
+            </div>
+          </section>
 
           <div class="tower-vortex" id="towerVortex" hidden aria-hidden="true">
             <div class="vortex-lightning"><i></i><i></i></div>
@@ -154,10 +205,10 @@
                   {% for option in bet_options %}<option value="{{ option }}">{{ option|replace('_', ' ') }}</option>{% endfor %}
                 </select>
               </label>
-              <label>Force tower value
+              <label>Force bonus value
                 <select id="forcedTower">
                   <option value="">Random valid value</option>
-                  <optgroup label="Tornado">
+                  <optgroup label="Tornado (all tiles use forced value)">
                     {% for value in tornado_values %}<option data-bonus="TORNADO" value="{{ value }}">{{ value }}X</option>{% endfor %}
                   </optgroup>
                   <optgroup label="Golden Tornado">
@@ -298,6 +349,8 @@
   </div>
 
   <script id="initialState" type="application/json">{{ initial_state|tojson }}</script>
+  <script src="{{ url_for('static', filename='js/tornado-fx.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/crash.js') }}"></script>
   <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>

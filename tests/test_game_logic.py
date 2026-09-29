@@ -69,14 +69,23 @@ class GoldenTornadoRulesTests(unittest.TestCase):
         self.assertEqual(67, result.net)
         self.assertEqual(8, result.winning_multiplier)
 
-    def test_tower_bonus_pays_bonus_bet(self):
+    def test_tornado_selected_tile_pays_bonus_bet(self):
         result = settle_bets(
             {"TORNADO": 2, "5X": 10},
             base_result="TORNADO",
-            tower_multiplier=75,
+            tower_multiplier=37,
         )
-        self.assertEqual(150, result.total_return)
-        self.assertEqual(138, result.net)
+        self.assertEqual(74, result.total_return)
+        self.assertEqual(62, result.net)
+
+    def test_tornado_cannot_settle_above_50x(self):
+        for base, final in (("TORNADO", None), ("WIND", "TORNADO")):
+            with self.subTest(base=base), self.assertRaises(ValueError):
+                settle_bets({}, base_result=base, final_result=final, tower_multiplier=51)
+
+    def test_golden_tornado_keeps_500x_maximum(self):
+        result = settle_bets({"GOLDEN_TORNADO": 2}, base_result="GOLDEN_TORNADO", tower_multiplier=500)
+        self.assertEqual(1000, result.total_return)
 
 
 if __name__ == "__main__":

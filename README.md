@@ -34,7 +34,7 @@ TCP clients can send commands on the same connection, also terminated by a newli
 ```json
 {"cmd":"get_state"}
 {"cmd":"spin","forced_segment":"WIND","forced_final":"2X","bets":{"WIND":10,"2X":10},"speed":0.35}
-{"cmd":"spin","forced_segment":"TORNADO","forced_bonus_multiplier":75}
+{"cmd":"spin","forced_segment":"TORNADO","forced_bonus_multiplier":50}
 {"cmd":"spin","forced_segment":"1X","full_sequence":true}
 {"cmd":"autoplay","running":true}
 {"cmd":"set_state","game_state":"PAYOUT","base_result":"10X","winning_multiplier":10}
@@ -59,14 +59,18 @@ The wheel uses the documented distribution exactly:
 
 - **WIND:** copies the player's WIND stake onto every betting outcome, visibly marking all eight bet tiles. Its full-wheel respin therefore always has a covered result; copied bonus bets enter that bonus, and another WIND starts another covered respin. The copied stake is promotional coverage and does not increase the player's total stake.
 - **STORM:** reveals three cloud multipliers that always total `15X`, then a tornado scrambles them. The player picks one hidden cloud and that multiplier pays the STORM bet.
-- **TORNADO:** awards one of `25X, 30X, ... 100X` to the TORNADO bet.
+- **TORNADO:** shows a 10×10 grid of Lightning, Wind, Clouds, Rain, and Tornado tiles. Each tile independently receives a uniformly random whole-number multiplier from `1X` to `50X`. The grid appears first, reveals its multipliers for at least three seconds, then hides and scrambles the tiles. The player picks one tile and its assigned multiplier pays the TORNADO bet. A forced bonus value assigns that value to every tile for deterministic testing.
 - **GOLDEN TORNADO:** awards one of `50X, 100X, ... 500X` to the GOLDEN TORNADO bet.
 - Multipliers are treated as gross returns (`€10 × 5 = €50` returned).
 
-During a WIND respin, both a matching direct bet and the copied WIND stake pay. Standard results use their ordinary multiplier; copied bonus results use the multiplier awarded by that feature. STORM is an interactive cloud-pick feature; if no choice arrives within 20 seconds, the simulator selects a cloud so the round can complete.
+During a WIND respin, both a matching direct bet and the copied WIND stake pay. Standard results use their ordinary multiplier; copied bonus results use the multiplier awarded by that feature. STORM and TORNADO are interactive pick features; if no choice arrives within 20 seconds, the simulator makes a random selection so the round can complete. Tornado picks can also be sent as `{"cmd":"tornado_pick","tile":42,"round_id":"<TornadoRoundId>"}`, using a zero-based tile index and the current `TornadoRoundId` from the state feed. Hidden multipliers are not sent to the browser or TCP clients after scrambling; the selected award remains available as `TowerMultiplier` for settlement compatibility.
 
 ## Tests
 
 ```powershell
-python -m unittest discover -s tests -v
+python -B -m unittest discover -s tests -v
+node --test tests/test_tornado_ui.js
+node --check static/js/app.js
 ```
+
+The frontend interaction tests use Node's built-in test runner with DOM stubs, not a full browser. Use `-B` for Python tests to avoid updating the repository's tracked bytecode caches.

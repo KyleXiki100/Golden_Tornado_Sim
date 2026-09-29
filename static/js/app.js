@@ -60,6 +60,11 @@ let hasRenderedState = false;
 let lastAnnouncement = { key: "", time: 0 };
 let lastTowerReveal = "";
 let lastStormPhase = "";
+let lastTornadoPhase = "";
+let tornadoScrambleTimer = null;
+let tornadoPickRound = null;
+const tornadoButtons = [...document.querySelectorAll(".tornado-tile")];
+const weatherIcons = ["LIGHTNING", "WIND", "CLOUDS", "RAIN", "TORNADO"];
 let currentView = "simulator";
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -364,7 +369,9 @@ function handleStateEffects(state, previousState) {
     } else if (bonus === "STORM") {
       announceEvent(`storm-${state.game_number}`, "Bonus unlocked", "Storm clouds", "Watch closely, then choose your cloud", "storm");
     } else if (bonus === "TORNADO") {
-      announceEvent(`tornado-${state.game_number}`, "Tower bonus", "Tornado rising", "Up to 100X is in play", "tornado");
+      logLine(state.tornado_variant === "CRASH"
+        ? "TORNADO CRASH: cash out before the storm breaks. Maximum 50X."
+        : "TORNADO: 100 weather tiles, reveal, scramble, then pick for up to 50X.");
     } else if (bonus === "GOLDEN_TORNADO") {
       announceEvent(`golden-${state.game_number}`, "Premium event", "Golden Tornado", "The 500X tower is awake", "golden");
       launchConfetti(["#f6c052", "#ffe7a2", "#d69426"], 46);
@@ -432,7 +439,7 @@ function updateWindDistribution(distribution) {
 function updateTower(state) {
   const panel = document.getElementById("towerPanel");
   const vortex = document.getElementById("towerVortex");
-  const active = state.active_bonus === "TORNADO" || state.active_bonus === "GOLDEN_TORNADO";
+  const active = state.active_bonus === "GOLDEN_TORNADO";
   panel.hidden = !active;
   vortex.hidden = !active;
   if (!active) {
@@ -461,9 +468,7 @@ function updateTower(state) {
       flashScreen();
     }
   } else if (!towerTimer) {
-    const values = golden
-      ? [50,100,150,200,250,300,350,400,450,500]
-      : [25,30,35,40,45,50,55,60,65,70,75,80,85,90,95,100];
+    const values = [50,100,150,200,250,300,350,400,450,500];
     towerTimer = setInterval(() => {
       const rollingValue = `${values[Math.floor(Math.random() * values.length)]}X`;
       setText("towerValue", rollingValue);
@@ -511,6 +516,73 @@ function updateStorm(state) {
   lastStormPhase = phase;
 }
 
+function setWeatherIcon(button, icon) {
+  const shape = weatherIcons.includes(icon) ? icon : "TORNADO";
+  button.dataset.icon = shape.toLowerCase();
+  button.querySelector("use").setAttribute("href", `#weather-${shape}`);
+}
+
+function updateTornado(state) {
+  const game = document.getElementById("tornadoGame");
+  const active = state.active_bonus === "TORNADO" && Boolean(state.tornado_phase)
+    && sourceStateCode(state) !== EGoldenTornadoSourceState.PAUSED;
+  game.hidden = !active;
+  document.getElementById("wheelStage").classList.toggle("tornado-active", active);
+  if (!active || state.tornado_phase !== "SCRAMBLING") {
+    clearInterval(tornadoScrambleTimer);
+    tornadoScrambleTimer = null;
+  }
+  if (!active) {
+    lastTornadoPhase = "";
+    tornadoPickRound = null;
+    setText("tornadoError", "");
+    return;
+  }
+  const phase = state.tornado_phase.toLowerCase();
+  const phaseKey = `${state.tornado_round_id}-${phase}`;
+  const selected = phase === "result" ? state.tornado_choice : null;
+  const canChoose = state.tornado_selection_open && tornadoPickRound !== state.tornado_round_id;
+  game.className = `tornado-game ${phase}`;
+  const prompts = {
+    intro: "The weather grid is forming",
+    reveal: "Every tile has a multiplier. Take a look!",
+    scrambling: "Multipliers hidden. Scrambling the weather...",
+    choose: canChoose ? "Pick one weather tile" : "Your choice is locked in",
+    result: `You picked ${state.tower_multiplier}X`,
+  };
+  setText("tornadoPrompt", prompts[phase]);
+  setText("tornadoHelp", phase === "choose"
+    ? "One pick only. A random tile is selected after 20 seconds."
+    : "Lightning / Wind / Clouds / Rain / Tornado");
+  tornadoButtons.forEach((button, index) => {
+    const tile = (state.tornado_tiles || [])[index];
+    const value = phase === "reveal" || phase === "result" ? tile?.multiplier : null;
+    setWeatherIcon(button, tile?.icon);
+    button.querySelector("span").textContent = value == null ? "" : `${value}X`;
+    button.disabled = !canChoose || phase !== "choose";
+    button.classList.toggle("selected", selected === index);
+    button.setAttribute("aria-pressed", String(selected === index));
+    const label = `Tile ${index + 1}, ${tile?.icon || "weather"}${value == null ? ", hidden multiplier" : `, ${value}X`}`;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  });
+  if (phase === "scrambling" && !tornadoScrambleTimer && !reduceMotion) {
+    tornadoScrambleTimer = setInterval(() => {
+      tornadoButtons.forEach(button => setWeatherIcon(button, weatherIcons[Math.floor(Math.random() * weatherIcons.length)]));
+    }, 140);
+  }
+  if (phaseKey !== lastTornadoPhase) {
+    setText("tornadoError", "");
+    if (phase === "intro") {
+      document.getElementById("eventAnnouncer").classList.remove("show");
+    } else if (phase === "result" && hasRenderedState) {
+      launchConfetti(["#df79e4", "#ffd664", "#b4efff"], 52);
+      logLine(`TORNADO: tile ${selected + 1} awarded ${state.tower_multiplier}X.`);
+    }
+  }
+  lastTornadoPhase = phaseKey;
+}
+
 function updateState(state) {
   const previousState = hasRenderedState ? currentState : null;
   currentState = state;
@@ -551,6 +623,8 @@ function updateState(state) {
   updateWindDistribution(state.wind_distributed_bets);
   updateTower(state);
   updateStorm(state);
+  updateTornado(state);
+  updateCrash(state);
 
   const settlement = state.settlement || {};
   setText("totalStake", money(settlement.total_stake));
@@ -796,6 +870,39 @@ document.getElementById("submitBackv2Bet").addEventListener("click", async event
   }
 });
 
+tornadoButtons.forEach(button => {
+  button.addEventListener("click", async () => {
+    if (button.disabled || !currentState.tornado_selection_open) return;
+    const roundId = currentState.tornado_round_id;
+    tornadoPickRound = roundId;
+    setText("tornadoError", "");
+    updateTornado(currentState);
+    try {
+      await postJson("/api/tornado_pick", { tile: Number(button.dataset.tile), round_id: roundId });
+    } catch (error) {
+      if (currentState.tornado_round_id === roundId) {
+        tornadoPickRound = null;
+        updateTornado(currentState);
+        setText("tornadoError", error.message);
+      }
+    }
+  });
+});
+
+function updateForcedBonusOptions() {
+  const base = document.getElementById("forcedSegment").value;
+  const bonus = base === "WIND" ? document.getElementById("forcedFinal").value : base;
+  const select = document.getElementById("forcedTower");
+  select.querySelectorAll("option[data-bonus]").forEach(option => {
+    option.disabled = option.dataset.bonus !== bonus;
+    option.hidden = option.disabled;
+  });
+  if (select.selectedOptions[0]?.disabled) select.value = "";
+}
+document.getElementById("forcedSegment").addEventListener("change", updateForcedBonusOptions);
+document.getElementById("forcedFinal").addEventListener("change", updateForcedBonusOptions);
+updateForcedBonusOptions();
+
 document.querySelectorAll(".storm-cloud").forEach(button => {
   button.addEventListener("click", async () => {
     if (button.disabled) return;
@@ -837,7 +944,11 @@ document.getElementById("sendManual").addEventListener("click", async () => {
 });
 
 const events = new EventSource("/api/events");
-events.addEventListener("open", () => logLine("Browser event stream connected."));
+events.addEventListener("open", () => {
+  setCrashConnection(true);
+  logLine("Browser event stream connected.");
+});
+events.addEventListener("error", () => setCrashConnection(false));
 events.addEventListener("state", event => updateState(JSON.parse(event.data)));
 events.addEventListener("wheel_spin", event => {
   const data = JSON.parse(event.data);

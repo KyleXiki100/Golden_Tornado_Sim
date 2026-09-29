@@ -16,6 +16,7 @@ from urllib.request import Request as UrlRequest, urlopen
 
 from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
+from crash_game import CrashRound
 from game_logic import (
     BET_OPTIONS,
     BONUS_SEGMENTS,
@@ -27,6 +28,7 @@ from game_logic import (
     choose_base_result,
     choose_index,
     choose_storm_clouds,
+    choose_tornado_tiles,
     distribute_wind_bet,
     normalize_bets,
     normalize_segment,
@@ -95,6 +97,13 @@ state: dict[str, Any] = {
     "storm_phase": None,
     "storm_selection_open": False,
     "storm_choice": None,
+    "tornado_tiles": [],
+    "tornado_phase": None,
+    "tornado_selection_open": False,
+    "tornado_choice": None,
+    "tornado_round_id": None,
+    "tornado_variant": "GRID",
+    "crash": None,
     "winning_multiplier": 0,
     "wheel_position": None,
     "direction": 0,
@@ -110,7 +119,11 @@ round_cancel_event = threading.Event()
 storm_pick_condition = threading.Condition()
 storm_pending_values: list[int] | None = None
 storm_pending_choice: int | None = None
+tornado_pick_condition = threading.Condition()
+tornado_pending_tiles: list[dict] | None = None
+tornado_pending_choice: int | None = None
 tcp_server: TcpJsonServer | None = None
+active_crash: CrashRound | None = None
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -128,6 +141,7 @@ def browser_snapshot() -> dict:
         snapshot["boosted_multipliers"] = dict(state["boosted_multipliers"])
         snapshot["wind_distributed_bets"] = dict(state["wind_distributed_bets"])
         snapshot["storm_clouds"] = list(state["storm_clouds"])
+        snapshot["tornado_tiles"] = [dict(tile) for tile in state["tornado_tiles"]]
         snapshot["settlement"] = (
             dict(state["settlement"]) if state["settlement"] is not None else None
         )
@@ -175,6 +189,13 @@ def wire_payload(snapshot: dict | None = None) -> dict:
         "StormPhase": snapshot["storm_phase"],
         "StormSelectionOpen": snapshot["storm_selection_open"],
         "StormChoice": snapshot["storm_choice"],
+        "TornadoTiles": snapshot["tornado_tiles"],
+        "TornadoPhase": snapshot["tornado_phase"],
+        "TornadoSelectionOpen": snapshot["tornado_selection_open"],
+        "TornadoChoice": snapshot["tornado_choice"],
+        "TornadoRoundId": snapshot["tornado_round_id"],
+        "TornadoVariant": snapshot["tornado_variant"],
+        "TornadoCrash": snapshot["crash"],
         "WinMultiplier": snapshot["winning_multiplier"],
         "WheelPosition": snapshot["wheel_position"],
         "Direction": "CW" if snapshot["direction"] == 0 else "CCW",
@@ -311,17 +332,104 @@ def run_storm_feature(game_number: int, speed: float) -> int:
     return storm_multiplier
 
 
+def run_tornado_feature(game_number: int, speed: float, forced_multiplier: object | None) -> int:
+    global tornado_pending_tiles, tornado_pending_choice
+    forced_value = validate_tower_multiplier("TORNADO", forced_multiplier)
+    tiles = choose_tornado_tiles()
+    if forced_value is not None:
+        tiles = [{**tile, "multiplier": forced_value} for tile in tiles]
+    hidden_tiles = [{"icon": tile["icon"], "multiplier": None} for tile in tiles]
+    set_state(
+        game_state="BONUS_ACTIVE",
+        active_bonus="TORNADO",
+        tornado_tiles=hidden_tiles,
+        tornado_phase="INTRO",
+        tornado_selection_open=False,
+        tornado_choice=None,
+        tornado_round_id=f"{game_number}-{state['sequence'] + 1}",
+        tower_multiplier=None,
+    )
+    wait_for_round(max(1.0, 1.2 * speed))
+    set_state(tornado_tiles=tiles, tornado_phase="REVEAL")
+    wait_for_round(max(3.0, 3.5 * speed))
+    set_state(tornado_tiles=hidden_tiles, tornado_phase="SCRAMBLING")
+    tiles = list(tiles)
+    random.shuffle(tiles)
+    wait_for_round(max(1.5, 2.3 * speed))
+    with tornado_pick_condition:
+        tornado_pending_tiles = tiles
+        tornado_pending_choice = None
+    set_state(
+        tornado_tiles=[{"icon": tile["icon"], "multiplier": None} for tile in tiles],
+        tornado_phase="CHOOSE",
+        tornado_selection_open=True,
+    )
+    with tornado_pick_condition:
+        if control["autoplay"] and tornado_pending_choice is None:
+            tornado_pending_choice = random.randrange(len(tiles))
+        deadline = time.monotonic() + 20.0
+        while tornado_pending_choice is None:
+            if round_cancel_event.is_set():
+                raise RoundCancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            tornado_pick_condition.wait(timeout=min(0.25, remaining))
+        if round_cancel_event.is_set():
+            raise RoundCancelled()
+        chosen_index = tornado_pending_choice
+        if chosen_index is None:
+            chosen_index = random.randrange(len(tiles))
+        multiplier = tiles[chosen_index]["multiplier"]
+        tornado_pending_tiles = None
+        tornado_pending_choice = None
+    set_state(
+        tornado_tiles=tiles,
+        tornado_phase="RESULT",
+        tornado_selection_open=False,
+        tornado_choice=chosen_index,
+        tower_multiplier=multiplier,
+    )
+    wait_for_round(max(2.0, 2.5 * speed))
+    return multiplier
+
+
+def run_tornado_crash(game_number: int, forced_multiplier: object | None) -> float:
+    global active_crash
+    target = validate_tower_multiplier("TORNADO", forced_multiplier)
+    with state_lock:
+        active_crash = game = CrashRound(f"{game_number}-{state['sequence'] + 1}", target)
+        set_state(game_state="BONUS_ACTIVE", active_bonus="TORNADO", crash=game.snapshot())
+    wait_for_round(1.8)
+    with state_lock:
+        game.launch(time.monotonic())
+        set_state(crash=game.snapshot())
+    while game.phase == "RUNNING":
+        wait_for_round(0.1)
+        with state_lock:
+            game.advance(time.monotonic())
+            if control["autoplay"] and game.multiplier >= 2:
+                game.cashout(time.monotonic())
+            set_state(crash=game.snapshot())
+    set_state(crash=game.snapshot(), tower_multiplier=game.award)
+    wait_for_round(3.0)
+    return game.award
+
+
 def run_tower_feature(
     bonus: str,
     game_number: int,
     speed: float,
     forced_multiplier: object | None,
-) -> int:
+) -> float:
+    if bonus == "TORNADO":
+        if state["tornado_variant"] == "CRASH":
+            return run_tornado_crash(game_number, forced_multiplier)
+        return run_tornado_feature(game_number, speed, forced_multiplier)
     set_state(game_state="BONUS_ACTIVE", active_bonus=bonus)
     forced_tower = validate_tower_multiplier(bonus, forced_multiplier)
-    choices = TORNADO_VALUES if bonus == "TORNADO" else GOLDEN_TORNADO_VALUES
-    tower_multiplier = forced_tower or random.choice(choices)
-    duration = 5.2 if bonus == "TORNADO" else 6.2
+    tower_multiplier = forced_tower or random.choice(GOLDEN_TORNADO_VALUES)
+    duration = 6.2
     publish_event(
         "tower_start",
         {
@@ -337,7 +445,7 @@ def run_tower_feature(
 
 
 def _round_worker(options: dict) -> None:
-    global storm_pending_values, storm_pending_choice
+    global storm_pending_values, storm_pending_choice, tornado_pending_tiles, tornado_pending_choice, active_crash
     speed = clamp(float(options.get("speed", control["speed"])), 0.1, 3.0)
     try:
         live_betting = bool(options.get("live_betting", False))
@@ -363,6 +471,12 @@ def _round_worker(options: dict) -> None:
             storm_phase=None,
             storm_selection_open=False,
             storm_choice=None,
+            tornado_tiles=[],
+            tornado_phase=None,
+            tornado_selection_open=False,
+            tornado_choice=None,
+            tornado_round_id=None,
+            crash=None,
             winning_multiplier=0,
             wheel_position=None,
             direction=direction,
@@ -398,7 +512,7 @@ def _round_worker(options: dict) -> None:
         sleep_for(1.3, speed)
 
         final_result: str | None = None
-        tower_multiplier: int | None = None
+        tower_multiplier: float | None = None
         storm_multiplier: int | None = None
 
         if base_result == "WIND":
@@ -451,6 +565,7 @@ def _round_worker(options: dict) -> None:
             final_result=final_result,
             tower_multiplier=tower_multiplier,
             storm_multiplier=storm_multiplier,
+            tornado_variant=state["tornado_variant"],
         ).as_dict()
         set_state(
             game_state="PAYOUT",
@@ -466,15 +581,22 @@ def _round_worker(options: dict) -> None:
             betting_closes_at=None,
             player_round=False,
             storm_selection_open=False,
+            tornado_selection_open=False,
         )
     except Exception as exc:
         publish_event("simulator_error", {"Error": str(exc)})
-        set_state(game_state="PAUSED")
+        set_state(game_state="PAUSED", tornado_selection_open=False)
     finally:
+        with state_lock:
+            active_crash = None
         with storm_pick_condition:
             storm_pending_values = None
             storm_pending_choice = None
             storm_pick_condition.notify_all()
+        with tornado_pick_condition:
+            tornado_pending_tiles = None
+            tornado_pending_choice = None
+            tornado_pick_condition.notify_all()
         with control_lock:
             control["busy"] = False
         publish_state(broadcast_tcp=False)
@@ -483,6 +605,12 @@ def _round_worker(options: dict) -> None:
 
 
 def start_round(options: dict | None = None) -> bool:
+    options = options or {}
+    forced_base = normalize_segment(options.get("forced_segment"), allow_none=True)
+    forced_final = normalize_segment(options.get("forced_final"), allow_none=True)
+    forced_bonus = forced_final if forced_base == "WIND" else forced_base
+    if forced_bonus in ("TORNADO", "GOLDEN_TORNADO"):
+        validate_tower_multiplier(forced_bonus, options.get("forced_bonus_multiplier"))
     with control_lock:
         if control["busy"]:
             return False
@@ -562,6 +690,15 @@ def handle_tcp_command(message: dict) -> dict:
     if command == "storm_pick":
         accepted = accept_storm_pick(message.get("cloud", message.get("Cloud")))
         return {"MessageType": "CommandAck", "Command": "storm_pick", "Accepted": accepted}
+    if command == "tornado_pick":
+        accepted = accept_tornado_pick(
+            message.get("tile", message.get("Tile")),
+            message.get("round_id", message.get("RoundId")),
+        )
+        return {"MessageType": "CommandAck", "Command": "tornado_pick", "Accepted": accepted}
+    if command == "tornado_cashout":
+        accepted = accept_tornado_cashout(message.get("round_id", message.get("RoundId")))
+        return {"MessageType": "CommandAck", "Command": command, "Accepted": accepted}
     if command == "set_state":
         snapshot = apply_manual_state(message)
         return {
@@ -639,6 +776,8 @@ def api_player_mode():
         round_cancel_event.set()
         with storm_pick_condition:
             storm_pick_condition.notify_all()
+        with tornado_pick_condition:
+            tornado_pick_condition.notify_all()
     if control["player_mode"]:
         control["autoplay"] = False
         start_player_round_if_enabled()
@@ -769,6 +908,71 @@ def api_storm_pick():
     body = request.get_json(silent=True) or {}
     accepted = accept_storm_pick(body.get("cloud"))
     return jsonify({"ok": accepted, "error": None if accepted else "cloud selection is not open"}), (202 if accepted else 409)
+
+
+def accept_tornado_pick(index: object, round_id: object) -> bool:
+    global tornado_pending_choice
+    if type(index) is not int:
+        return False
+    with tornado_pick_condition:
+        with state_lock:
+            selection_open = (
+                state["game_state"] == "BONUS_ACTIVE"
+                and state["active_bonus"] == "TORNADO"
+                and state["tornado_selection_open"]
+                and state["tornado_phase"] == "CHOOSE"
+                and state["tornado_round_id"] == round_id
+            )
+        if not selection_open or tornado_pending_tiles is None or round_cancel_event.is_set():
+            return False
+        if not 0 <= index < len(tornado_pending_tiles) or tornado_pending_choice is not None:
+            return False
+        tornado_pending_choice = index
+        tornado_pick_condition.notify_all()
+        return True
+
+
+@app.post("/api/tornado_pick")
+def api_tornado_pick():
+    body = request.get_json(silent=True) or {}
+    accepted = accept_tornado_pick(body.get("tile"), body.get("round_id"))
+    return jsonify({"ok": accepted, "error": None if accepted else "tile selection is not open or already received"}), (202 if accepted else 409)
+
+
+@app.post("/api/tornado_variant")
+def api_tornado_variant():
+    body = request.get_json(silent=True) or {}
+    variant = body.get("variant")
+    if variant not in ("GRID", "CRASH"):
+        return jsonify({"ok": False, "error": "choose GRID or CRASH"}), 400
+    with control_lock:
+        if control["busy"] or control["autoplay"] or control["player_mode"]:
+            return jsonify({"ok": False, "error": "stop automatic play and finish the round before switching"}), 409
+        snapshot = set_state(tornado_variant=variant)
+    return jsonify({"ok": True, "state": snapshot})
+
+
+def accept_tornado_cashout(round_id: object) -> bool:
+    with state_lock:
+        if (
+            active_crash is None
+            or active_crash.round_id != round_id
+            or state["game_state"] != "BONUS_ACTIVE"
+            or state["active_bonus"] != "TORNADO"
+            or state["tornado_variant"] != "CRASH"
+            or round_cancel_event.is_set()
+        ):
+            return False
+        accepted = active_crash.cashout(time.monotonic())
+        set_state(crash=active_crash.snapshot())
+        return accepted
+
+
+@app.post("/api/tornado_cashout")
+def api_tornado_cashout():
+    body = request.get_json(silent=True) or {}
+    accepted = accept_tornado_cashout(body.get("round_id"))
+    return jsonify({"ok": accepted, "error": None if accepted else "cashout is closed or already received"}), (202 if accepted else 409)
 
 
 @app.post("/api/state")
