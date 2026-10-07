@@ -1,5 +1,8 @@
 # Golden Tornado trial simulator
 
+For server, GitLab CI, PM2, Nginx, DNS, and HTTPS setup, see
+[`DEPLOYMENT.md`](DEPLOYMENT.md).
+
 A web-based simulator for the trial game logic in `GOLDEN TORNADO GAME LOGIC.docx`. It models the 54-segment wheel, all four bonus features, simple test bets, payout settlement, forced outcomes, autoplay, manual protocol states, and a bidirectional **TCP** feed. It does not use UDP.
 
 ## Run

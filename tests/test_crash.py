@@ -61,8 +61,8 @@ class CrashRoundTests(unittest.TestCase):
 
     def test_decimal_and_zero_awards_settle_direct_and_wind_bets(self):
         for award in (0, 1.23, 50):
-            for base, final, stake in (("TORNADO", None, 2), ("WIND", "TORNADO", 5)):
-                result = settle_bets({"TORNADO": 2, "WIND": 3}, base_result=base, final_result=final, tower_multiplier=award, tornado_variant="CRASH")
+            for wind_bets, stake in ((None, 2), ({"TORNADO": 3}, 5)):
+                result = settle_bets({"TORNADO": 2}, base_result="TORNADO", wind_distributed_bets=wind_bets, tower_multiplier=award, tornado_variant="CRASH")
                 self.assertEqual(round(stake * award, 2), result.total_return)
                 self.assertEqual(award, result.winning_multiplier)
         for invalid in (-1, 0.5, 51, float("nan"), float("inf")):
@@ -118,9 +118,10 @@ class CrashIntegrationTests(unittest.TestCase):
     def test_full_round_crash_loss_and_cap_settlement(self):
         simulator.state["tornado_variant"] = "CRASH"
         for target, award in ((2, 0), (50, 50)):
-            for base, final, stake in (("TORNADO", None, 2), ("WIND", "TORNADO", 5)):
+            for wind_bets, stake in (({}, 2), ({"TORNADO": 3}, 5)):
+                simulator.state["wind_distributed_bets"] = wind_bets
                 with patch.object(simulator, "wait_for_round"), patch.object(simulator.time, "monotonic", side_effect=[0, 100]):
-                    simulator._round_worker({"forced_segment": base, "forced_final": final, "forced_bonus_multiplier": target, "bets": {"TORNADO": 2, "WIND": 3}})
+                    simulator._round_worker({"forced_segment": "TORNADO", "forced_bonus_multiplier": target, "bets": {"TORNADO": 2}})
                 self.assertEqual("ROUND_COMPLETE", simulator.state["game_state"])
                 self.assertEqual(stake * award, simulator.state["settlement"]["total_return"])
                 self.assertEqual(award, simulator.state["tower_multiplier"])

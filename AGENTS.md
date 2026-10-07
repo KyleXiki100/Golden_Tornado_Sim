@@ -7,7 +7,8 @@
 
 # Tornado variants
 
-- GRID remains the default. The selected variant applies to the TORNADO bonus, including WIND respins into TORNADO; GOLDEN_TORNADO remains separate.
+- GRID remains the default. The selected variant applies to direct TORNADO bonuses; GOLDEN_TORNADO remains separate.
+- WIND does not respin. Its covered stake is copied onto every outcome in the following normal round, including WIND so coverage can carry forward again.
 - Crash timing is server-authoritative and uses real monotonic time, independent of the wheel speed setting. Keep the random target out of snapshots until the crash or 50X cap.
 - Crash awards may be decimal multipliers or zero. Do not pass these through the integer grid award validator.
 - This is a shared single-round simulator, not a per-player crash wagering service. Crash cash-out does not submit a BackV2 wager.

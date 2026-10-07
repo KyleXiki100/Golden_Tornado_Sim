@@ -31,26 +31,30 @@ class GoldenTornadoRulesTests(unittest.TestCase):
         self.assertEqual(8, len(distribution))
         self.assertTrue(all(value == 20 for value in distribution.values()))
 
-    def test_wind_copy_and_direct_bet_have_independent_returns(self):
+    def test_wind_landing_has_no_immediate_return(self):
+        result = settle_bets({"2X": 10, "WIND": 10}, base_result="WIND")
+        self.assertEqual(0, result.total_return)
+        self.assertEqual(-20, result.net)
+
+    def test_wind_coverage_and_direct_bet_pay_together_next_round(self):
         result = settle_bets(
-            {"2X": 10, "WIND": 10},
-            base_result="WIND",
-            final_result="2X",
+            {"2X": 10},
+            base_result="2X",
+            wind_distributed_bets=distribute_wind_bet({"WIND": 10}),
         )
         self.assertEqual(40, result.total_return)
-        self.assertEqual(20, result.returns["2X"])
-        self.assertEqual(20, result.returns["WIND"])
+        self.assertEqual(40, result.returns["2X"])
+        self.assertEqual(10, result.total_stake)
 
-    def test_wind_copy_follows_a_landed_bonus_multiplier(self):
+    def test_wind_coverage_follows_a_landed_bonus_multiplier(self):
         result = settle_bets(
-            {"WIND": 2, "TORNADO": 3},
-            base_result="WIND",
-            final_result="TORNADO",
+            {"TORNADO": 3},
+            base_result="TORNADO",
+            wind_distributed_bets=distribute_wind_bet({"WIND": 2}),
             tower_multiplier=50,
         )
         self.assertEqual(250, result.total_return)
-        self.assertEqual(100, result.returns["WIND"])
-        self.assertEqual(150, result.returns["TORNADO"])
+        self.assertEqual(250, result.returns["TORNADO"])
 
     def test_storm_clouds_are_positive_and_total_15x(self):
         for _ in range(100):
@@ -79,9 +83,8 @@ class GoldenTornadoRulesTests(unittest.TestCase):
         self.assertEqual(62, result.net)
 
     def test_tornado_cannot_settle_above_50x(self):
-        for base, final in (("TORNADO", None), ("WIND", "TORNADO")):
-            with self.subTest(base=base), self.assertRaises(ValueError):
-                settle_bets({}, base_result=base, final_result=final, tower_multiplier=51)
+        with self.assertRaises(ValueError):
+            settle_bets({}, base_result="TORNADO", tower_multiplier=51)
 
     def test_golden_tornado_keeps_500x_maximum(self):
         result = settle_bets({"GOLDEN_TORNADO": 2}, base_result="GOLDEN_TORNADO", tower_multiplier=500)

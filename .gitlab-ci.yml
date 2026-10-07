@@ -1,0 +1,64 @@
+stages:
+  - deploy_stage
+  - deploy_int
+
+.deploy_golden_tornado:
+  variables:
+    GT_WEB_HOST: "127.0.0.1"
+    PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  script:
+    - test -n "$APP_SOURCE_PATH"
+    - test -n "$GT_SECRET_KEY"
+    - test -n "$GT_BACKV2_URL"
+    - cd "$CI_PROJECT_DIR"
+    - python3 -m venv .ci-venv
+    - .ci-venv/bin/python -m pip install --upgrade pip
+    - .ci-venv/bin/python -m pip install -r requirements.txt
+    - npm ci
+    - npm run build:client
+    - .ci-venv/bin/python -B -m unittest discover -s tests -v
+    - node --test tests/test_tornado_ui.js tests/test_crash_ui.js tests/test_tornado_fx.js
+    - node --check static/js/app.js
+    - node --check static/js/crash.js
+    - node --check static/js/tornado-fx.js
+    - mkdir -p "$APP_SOURCE_PATH"
+    - rsync -a --delete --exclude='.git/' --exclude='.ci-venv/' --exclude='.venv/' --exclude='node_modules/' "$CI_PROJECT_DIR/" "$APP_SOURCE_PATH/"
+    - cd "$APP_SOURCE_PATH"
+    - python3 -m venv .venv
+    - .venv/bin/python -m pip install --upgrade pip
+    - .venv/bin/python -m pip install -r requirements.txt
+    - pm2 startOrRestart deploy/ecosystem.config.cjs --update-env
+    - pm2 save
+    - curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-connrefused "http://$GT_WEB_HOST:$GT_WEB_PORT/healthz"
+
+deploy_stage:
+  extends: .deploy_golden_tornado
+  stage: deploy_stage
+  variables:
+    APP_SOURCE_PATH: "/var/www/golden-tornado-stage"
+    GT_PM2_NAME: "golden-tornado-stage"
+    GT_WEB_PORT: "7654"
+    GT_TCP_PORT: "9999"
+    GT_BACKV2_TABLE_ID: "567"
+  before_script:
+    - export GT_BACKV2_URL="$STAGE_BACKV2_URL"
+  tags:
+    - deploy_stage
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "fdev"'
+
+deploy_int:
+  extends: .deploy_golden_tornado
+  stage: deploy_int
+  variables:
+    APP_SOURCE_PATH: "/var/www/golden-tornado-int"
+    GT_PM2_NAME: "golden-tornado-int"
+    GT_WEB_PORT: "7655"
+    GT_TCP_PORT: "10000"
+    GT_BACKV2_TABLE_ID: "567"
+  before_script:
+    - export GT_BACKV2_URL="$INT_BACKV2_URL"
+  tags:
+    - deploy_int
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "fint"'

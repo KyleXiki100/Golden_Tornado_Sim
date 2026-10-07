@@ -124,6 +124,8 @@ tornado_pending_tiles: list[dict] | None = None
 tornado_pending_choice: int | None = None
 tcp_server: TcpJsonServer | None = None
 active_crash: CrashRound | None = None
+runtime_lock = threading.Lock()
+runtime_started = False
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -451,10 +453,10 @@ def _round_worker(options: dict) -> None:
         live_betting = bool(options.get("live_betting", False))
         bets = normalize_bets(None if live_betting else options.get("bets"))
         forced_base = normalize_segment(options.get("forced_segment"), allow_none=True)
-        forced_final = normalize_segment(options.get("forced_final"), allow_none=True)
         direction = random.randint(0, 1)
         with state_lock:
             game_number = state["game_number"]
+            wind_distribution = dict(state["wind_distributed_bets"])
             if state["game_state"] == "ROUND_COMPLETE":
                 game_number = next_game_number(game_number)
 
@@ -465,7 +467,7 @@ def _round_worker(options: dict) -> None:
             final_result=None,
             active_bonus=None,
             boosted_multipliers={},
-            wind_distributed_bets={},
+            wind_distributed_bets=wind_distribution,
             tower_multiplier=None,
             storm_clouds=[],
             storm_phase=None,
@@ -511,44 +513,20 @@ def _round_worker(options: dict) -> None:
         set_state(game_state="BASE_RESULT", base_result=base_result)
         sleep_for(1.3, speed)
 
-        final_result: str | None = None
         tower_multiplier: float | None = None
         storm_multiplier: int | None = None
+        next_wind_distribution: dict[str, float] = {}
 
         if base_result == "WIND":
-            wind_distribution = distribute_wind_bet(bets)
+            wind_stake = bets["WIND"] + wind_distribution.get("WIND", 0)
+            if wind_stake:
+                next_wind_distribution = distribute_wind_bet({"WIND": wind_stake})
             set_state(
                 game_state="BONUS_ACTIVE",
                 active_bonus=base_result,
-                wind_distributed_bets=wind_distribution,
+                wind_distributed_bets=next_wind_distribution,
             )
             sleep_for(2.2, speed)
-            next_result = forced_final
-            while True:
-                if next_result is None:
-                    final_result, final_index = choose_base_result()
-                else:
-                    final_result = next_result
-                    final_index = choose_index(final_result)
-                respin_duration = 4.2 * speed
-                set_state(game_state="BONUS_RESPIN", final_result=final_result, wheel_position=final_index)
-                spin_event(final_result, final_index, respin_duration, direction, "WIND_RESPIN")
-                wait_for_round(respin_duration)
-                if final_result != "WIND":
-                    break
-                set_state(game_state="BONUS_ACTIVE", active_bonus="WIND")
-                sleep_for(1.2, speed)
-                next_result = None
-
-            if final_result == "STORM":
-                storm_multiplier = run_storm_feature(game_number, speed)
-            elif final_result in ("TORNADO", "GOLDEN_TORNADO"):
-                tower_multiplier = run_tower_feature(
-                    final_result,
-                    game_number,
-                    speed,
-                    options.get("forced_bonus_multiplier"),
-                )
         elif base_result == "STORM":
             storm_multiplier = run_storm_feature(game_number, speed)
         elif base_result in ("TORNADO", "GOLDEN_TORNADO"):
@@ -562,13 +540,14 @@ def _round_worker(options: dict) -> None:
         settlement = settle_bets(
             bets,
             base_result=base_result,
-            final_result=final_result,
+            wind_distributed_bets=wind_distribution,
             tower_multiplier=tower_multiplier,
             storm_multiplier=storm_multiplier,
             tornado_variant=state["tornado_variant"],
         ).as_dict()
         set_state(
             game_state="PAYOUT",
+            wind_distributed_bets=next_wind_distribution,
             winning_multiplier=settlement["winning_multiplier"],
             settlement=settlement,
         )
@@ -607,10 +586,8 @@ def _round_worker(options: dict) -> None:
 def start_round(options: dict | None = None) -> bool:
     options = options or {}
     forced_base = normalize_segment(options.get("forced_segment"), allow_none=True)
-    forced_final = normalize_segment(options.get("forced_final"), allow_none=True)
-    forced_bonus = forced_final if forced_base == "WIND" else forced_base
-    if forced_bonus in ("TORNADO", "GOLDEN_TORNADO"):
-        validate_tower_multiplier(forced_bonus, options.get("forced_bonus_multiplier"))
+    if forced_base in ("TORNADO", "GOLDEN_TORNADO"):
+        validate_tower_multiplier(forced_base, options.get("forced_bonus_multiplier"))
     with control_lock:
         if control["busy"]:
             return False
@@ -669,7 +646,6 @@ def handle_tcp_command(message: dict) -> dict:
     if command == "spin":
         options = {
             "forced_segment": message.get("forced_segment", message.get("ForcedSegment")),
-            "forced_final": message.get("forced_final", message.get("ForcedFinal")),
             "forced_bonus_multiplier": message.get(
                 "forced_bonus_multiplier", message.get("ForcedBonusMultiplier")
             ),
@@ -741,6 +717,12 @@ def index() -> str:
 @app.get("/api/state")
 def api_get_state():
     return jsonify(browser_snapshot())
+
+
+@app.get("/healthz")
+def healthcheck():
+    """Lightweight endpoint for reverse proxies and deployment checks."""
+    return jsonify({"ok": True, "runtime_started": runtime_started})
 
 
 @app.post("/api/spin")
@@ -1033,9 +1015,19 @@ def api_events():
     )
 
 
+def start_runtime() -> None:
+    """Start the singleton background services used by the web application."""
+    global runtime_started
+    with runtime_lock:
+        if runtime_started:
+            return
+        tcp_server.start()
+        threading.Thread(target=autoplay_worker, daemon=True, name="gt-autoplay").start()
+        runtime_started = True
+
+
 if __name__ == "__main__":
-    tcp_server.start()
-    threading.Thread(target=autoplay_worker, daemon=True, name="gt-autoplay").start()
+    start_runtime()
     print(f"Golden Tornado simulator: http://{WEB_HOST}:{WEB_PORT}")
     print(f"TCP NDJSON feed + commands: {TCP_HOST}:{TCP_PORT}")
     app.run(host=WEB_HOST, port=WEB_PORT, threaded=True, use_reloader=False)

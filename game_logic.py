@@ -147,24 +147,25 @@ def settle_bets(
     raw_bets: Mapping[object, object] | None,
     *,
     base_result: str,
-    final_result: str | None = None,
+    wind_distributed_bets: Mapping[object, object] | None = None,
     tower_multiplier: float | None = None,
     storm_multiplier: int | None = None,
     tornado_variant: str = "GRID",
 ) -> Settlement:
     """Settle one trial round using gross-return multipliers.
 
-    WIND copies its stake to the respin result, STORM pays the multiplier
-    hidden behind the selected cloud, and tower bonuses pay their bonus bets.
+    Active WIND coverage adds its free stake to the landed outcome, STORM pays
+    the selected cloud, and tower bonuses pay their matching covered stakes.
     """
 
     bets = normalize_bets(raw_bets)
+    wind_bets = normalize_bets(wind_distributed_bets)
     base_result = normalize_segment(base_result)
-    final_result = normalize_segment(final_result, allow_none=True)
     returns = {name: 0.0 for name in BET_OPTIONS}
     winning_multiplier = 0
-    tornado_result = base_result == "TORNADO" or (base_result == "WIND" and final_result == "TORNADO")
+    tornado_result = base_result == "TORNADO"
     crash_result = tornado_result and tornado_variant == "CRASH"
+    covered_stake = bets[base_result] + wind_bets[base_result]
     if tornado_result and not crash_result:
         tower_multiplier = validate_tower_multiplier("TORNADO", tower_multiplier)
 
@@ -172,37 +173,22 @@ def settle_bets(
         if tower_multiplier is None or not math.isfinite(tower_multiplier) or not (tower_multiplier == 0 or 1 <= tower_multiplier <= 50):
             raise ValueError("crash settlement requires a cashout from 1X to 50X, or 0 for a loss")
         winning_multiplier = tower_multiplier
-        returns["TORNADO"] = _money(bets["TORNADO"] * winning_multiplier)
-        if base_result == "WIND":
-            returns["WIND"] = _money(bets["WIND"] * winning_multiplier)
+        returns["TORNADO"] = _money(covered_stake * winning_multiplier)
     elif base_result in STANDARD_MULTIPLIERS:
         winning_multiplier = STANDARD_MULTIPLIERS[base_result]
-        returns[base_result] = _money(bets[base_result] * winning_multiplier)
+        returns[base_result] = _money(covered_stake * winning_multiplier)
     elif base_result == "WIND":
-        if final_result in STANDARD_MULTIPLIERS:
-            winning_multiplier = STANDARD_MULTIPLIERS[final_result]
-        elif final_result == "STORM":
-            if storm_multiplier is None or int(storm_multiplier) <= 0:
-                raise ValueError("WIND into STORM requires a cloud multiplier")
-            winning_multiplier = int(storm_multiplier)
-        elif final_result in ("TORNADO", "GOLDEN_TORNADO"):
-            if tower_multiplier is None or int(tower_multiplier) <= 0:
-                raise ValueError("WIND into a tower bonus requires a multiplier")
-            winning_multiplier = int(tower_multiplier)
-        else:
-            raise ValueError("WIND settlement requires a resolved final result")
-        returns[final_result] = _money(bets[final_result] * winning_multiplier)
-        returns[base_result] = _money(bets[base_result] * winning_multiplier)
+        pass
     elif base_result == "STORM":
         if storm_multiplier is None or not 1 <= int(storm_multiplier) <= 13:
             raise ValueError("STORM settlement requires a valid cloud multiplier")
         winning_multiplier = int(storm_multiplier)
-        returns[base_result] = _money(bets[base_result] * winning_multiplier)
+        returns[base_result] = _money(covered_stake * winning_multiplier)
     elif base_result in ("TORNADO", "GOLDEN_TORNADO"):
         if tower_multiplier is None or int(tower_multiplier) <= 0:
             raise ValueError("tower settlement requires a positive multiplier")
         winning_multiplier = int(tower_multiplier)
-        returns[base_result] = _money(bets[base_result] * winning_multiplier)
+        returns[base_result] = _money(covered_stake * winning_multiplier)
 
     total_stake = _money(sum(bets.values()))
     total_return = _money(sum(returns.values()))

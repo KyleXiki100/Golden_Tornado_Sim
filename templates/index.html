@@ -199,12 +199,6 @@
                   {% for option in bet_options %}<option value="{{ option }}">{{ option|replace('_', ' ') }}</option>{% endfor %}
                 </select>
               </label>
-              <label>Force WIND result
-                <select id="forcedFinal">
-                  <option value="">Random · all segments</option>
-                  {% for option in bet_options %}<option value="{{ option }}">{{ option|replace('_', ' ') }}</option>{% endfor %}
-                </select>
-              </label>
               <label>Force bonus value
                 <select id="forcedTower">
                   <option value="">Random valid value</option>

@@ -364,7 +364,7 @@ function handleStateEffects(state, previousState) {
   if (bonusChanged || (phaseChanged && stateCode === EGoldenTornadoSourceState.BONUS_ACTIVE)) {
     const bonus = state.active_bonus;
     if (bonus === "WIND") {
-      announceEvent(`wind-${state.game_number}`, "Special event", "Wind takes the wheel", "Your stake now covers every outcome", "storm");
+      announceEvent(`wind-${state.game_number}`, "Special event", "WIND coverage awarded", "Your WIND stake covers every outcome next round", "storm");
       launchWindFx();
     } else if (bonus === "STORM") {
       announceEvent(`storm-${state.game_number}`, "Bonus unlocked", "Storm clouds", "Watch closely, then choose your cloud", "storm");
@@ -376,11 +376,6 @@ function handleStateEffects(state, previousState) {
       announceEvent(`golden-${state.game_number}`, "Premium event", "Golden Tornado", "The 500X tower is awake", "golden");
       launchConfetti(["#f6c052", "#ffe7a2", "#d69426"], 46);
     }
-  }
-
-  if (phaseChanged && stateCode === EGoldenTornadoSourceState.BONUS_RESPIN) {
-    announceEvent(`respin-${state.game_number}-${state.sequence}`, "Wind bonus", "Full wheel respin", "Every outcome is covered", "storm");
-    launchWindFx(22);
   }
 
   if (phaseChanged && stateCode === EGoldenTornadoSourceState.PAYOUT) {
@@ -404,7 +399,7 @@ function updateBoosts(boosts, windDistribution) {
   if (windAmount) {
     const coverage = document.createElement("span");
     coverage.className = "wind-coverage-summary";
-    coverage.textContent = `WIND distributed: ${money(windAmount)} on all 8 outcomes`;
+    coverage.textContent = `WIND coverage: ${money(windAmount)} on all 8 outcomes`;
     container.appendChild(coverage);
   }
   if (!entries.length && !windAmount) {
@@ -720,14 +715,12 @@ function showError(error) {
 document.getElementById("spinButton").addEventListener("click", async () => {
   showError();
   const forcedSegment = document.getElementById("forcedSegment").value;
-  const forcedFinal = document.getElementById("forcedFinal").value;
   const tower = document.getElementById("forcedTower").value;
-  const towerIsForced = [forcedSegment, forcedFinal].some(value => value === "TORNADO" || value === "GOLDEN_TORNADO");
+  const towerIsForced = forcedSegment === "TORNADO" || forcedSegment === "GOLDEN_TORNADO";
   try {
     await postJson("/api/spin", {
       bets: collectBets(),
       forced_segment: forcedSegment || null,
-      forced_final: forcedFinal || null,
       forced_bonus_multiplier: towerIsForced && tower ? Number(tower) : null,
       speed: Number(document.getElementById("speed").value),
       full_sequence: currentView === "force",
@@ -890,8 +883,7 @@ tornadoButtons.forEach(button => {
 });
 
 function updateForcedBonusOptions() {
-  const base = document.getElementById("forcedSegment").value;
-  const bonus = base === "WIND" ? document.getElementById("forcedFinal").value : base;
+  const bonus = document.getElementById("forcedSegment").value;
   const select = document.getElementById("forcedTower");
   select.querySelectorAll("option[data-bonus]").forEach(option => {
     option.disabled = option.dataset.bonus !== bonus;
@@ -900,7 +892,6 @@ function updateForcedBonusOptions() {
   if (select.selectedOptions[0]?.disabled) select.value = "";
 }
 document.getElementById("forcedSegment").addEventListener("change", updateForcedBonusOptions);
-document.getElementById("forcedFinal").addEventListener("change", updateForcedBonusOptions);
 updateForcedBonusOptions();
 
 document.querySelectorAll(".storm-cloud").forEach(button => {

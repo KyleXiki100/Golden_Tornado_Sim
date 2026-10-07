@@ -113,14 +113,26 @@ class TornadoFeatureTests(unittest.TestCase):
         self.assertIsNone(simulator.tornado_pending_tiles)
         self.assertFalse(simulator.control["busy"])
 
-    def test_direct_and_wind_rounds_use_grid_and_settle_selection(self):
+    def test_wind_covers_every_outcome_in_the_following_round_without_a_respin(self):
         simulator.control["autoplay"] = True
-        for base, final in (("TORNADO", None), ("WIND", "TORNADO")):
-            with self.subTest(base=base), patch.object(simulator, "wait_for_round"):
-                simulator._round_worker({"forced_segment": base, "forced_final": final, "forced_bonus_multiplier": 37, "bets": {"TORNADO": 2, "WIND": 3}})
-                self.assertEqual("ROUND_COMPLETE", simulator.state["game_state"])
-                self.assertEqual("RESULT", simulator.state["tornado_phase"])
-                self.assertEqual(37 * (5 if final else 2), simulator.state["settlement"]["total_return"])
+        simulator.state["wind_distributed_bets"] = {}
+        with patch.object(simulator, "wait_for_round"):
+            simulator._round_worker({"forced_segment": "WIND", "bets": {"WIND": 3}})
+        self.assertEqual("ROUND_COMPLETE", simulator.state["game_state"])
+        self.assertIsNone(simulator.state["final_result"])
+        self.assertEqual(0, simulator.state["settlement"]["total_return"])
+        self.assertTrue(all(amount == 3 for amount in simulator.state["wind_distributed_bets"].values()))
+        self.assertNotIn("BONUS_RESPIN", [snapshot["game_state"] for snapshot in self.snapshots])
+
+        with patch.object(simulator, "wait_for_round"):
+            simulator._round_worker({"forced_segment": "WIND", "bets": {"WIND": 2}})
+        self.assertTrue(all(amount == 5 for amount in simulator.state["wind_distributed_bets"].values()))
+
+        with patch.object(simulator, "wait_for_round"):
+            simulator._round_worker({"forced_segment": "TORNADO", "forced_bonus_multiplier": 37, "bets": {"TORNADO": 2}})
+        self.assertEqual("RESULT", simulator.state["tornado_phase"])
+        self.assertEqual(37 * 7, simulator.state["settlement"]["total_return"])
+        self.assertEqual({}, simulator.state["wind_distributed_bets"])
         self.assertNotIn("tower_start", [call.args[0] for call in self.events.call_args_list])
 
     def test_invalid_forced_multiplier_is_rejected_before_round_starts(self):
